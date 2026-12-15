@@ -7,11 +7,12 @@ namespace
 using ur_driver::ModeHeartbeat;
 using std::chrono::milliseconds;
 
+template <typename Mode>
 struct Publisher
 {
   struct
   {
-    int8_t mode = 0;
+    Mode mode = 0;
   } msg_;
   bool busy = false;
   int attempts = 0;
@@ -34,7 +35,7 @@ const auto start = std::chrono::steady_clock::time_point{};
 TEST(ModeHeartbeat, FirstPacketAndChangesAreImmediate)
 {
   ModeHeartbeat heartbeat;
-  Publisher pub;
+  Publisher<int8_t> pub;
   heartbeat.publish(pub, 0, start);
   ASSERT_EQ(1, pub.sent);
   heartbeat.publish(pub, 0, start + milliseconds(499));
@@ -50,7 +51,8 @@ TEST(ModeHeartbeat, FirstPacketAndChangesAreImmediate)
 TEST(ModeHeartbeat, BusyPublisherRetriesWithoutFloodingItsPeer)
 {
   ModeHeartbeat robot, safety;
-  Publisher mode_pub, safety_pub;
+  Publisher<int8_t> mode_pub;
+  Publisher<uint8_t> safety_pub;
   for (int ms = 0; ms <= 504; ms += 2)
   {
     mode_pub.busy = ms == 500 || ms == 502;
@@ -73,7 +75,7 @@ TEST(ModeHeartbeat, BusyPublisherRetriesWithoutFloodingItsPeer)
 TEST(ModeHeartbeat, ContendedChangeRetriesWithCurrentSample)
 {
   ModeHeartbeat heartbeat;
-  Publisher pub;
+  Publisher<int8_t> pub;
   heartbeat.publish(pub, 1, start);
   pub.busy = true;
   heartbeat.publish(pub, 3, start + milliseconds(2));
@@ -85,10 +87,25 @@ TEST(ModeHeartbeat, ContendedChangeRetriesWithCurrentSample)
   EXPECT_EQ(1u, heartbeat.takeMisses());
 }
 
+TEST(ModeHeartbeat, SafetyRetryStillDueWhenModeRevertsBeforeHandoff)
+{
+  ModeHeartbeat safety;
+  Publisher<uint8_t> pub;
+  safety.publish(pub, 1, start);
+  pub.busy = true;
+  safety.publish(pub, 2, start + milliseconds(2));
+  EXPECT_EQ(1, pub.sent);
+  pub.busy = false;
+  safety.publish(pub, 1, start + milliseconds(4));
+  EXPECT_EQ(2, pub.sent);
+  EXPECT_EQ(1, pub.msg_.mode);
+  EXPECT_EQ(1u, safety.takeMisses());
+}
+
 TEST(ModeHeartbeat, RetriesFirstSampleAndDoesNotShareDeadlines)
 {
   ModeHeartbeat first, second;
-  Publisher pub;
+  Publisher<int8_t> pub;
   pub.busy = true;
   first.publish(pub, 0, start);
   EXPECT_EQ(0, pub.sent);

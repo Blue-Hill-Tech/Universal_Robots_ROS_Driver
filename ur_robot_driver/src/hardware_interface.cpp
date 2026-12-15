@@ -425,20 +425,23 @@ bool HardwareInterface::init(ros::NodeHandle& root_nh, ros::NodeHandle& robot_hw
   }
   tool_data_pub_.reset(new realtime_tools::RealtimePublisher<ur_msgs::ToolDataMsg>(robot_hw_nh, "tool_data", 1));
 
+  robot_heartbeat_ = std::make_shared<ModeHeartbeat>();
+  safety_heartbeat_ = std::make_shared<ModeHeartbeat>();
   robot_mode_pub_.reset(
       new realtime_tools::RealtimePublisher<ur_dashboard_msgs::RobotMode>(robot_hw_nh, "robot_mode", 1, true));
   safety_mode_pub_.reset(
       new realtime_tools::RealtimePublisher<ur_dashboard_msgs::SafetyMode>(robot_hw_nh, "safety_mode", 1, true));
 
-  robot_heartbeat_ = std::make_shared<ModeHeartbeat>();
-  safety_heartbeat_ = std::make_shared<ModeHeartbeat>();
   // Report failed handoffs off the RT thread. The callback owns no hardware interface reference.
-  mode_miss_timer_ = robot_hw_nh.createWallTimer(
-      ros::WallDuration(30.0), [robot = robot_heartbeat_, safety = safety_heartbeat_](const ros::WallTimerEvent&) {
+  mode_miss_timer_ = robot_hw_nh.createSteadyTimer(
+      ros::WallDuration(30.0),
+      [robot = robot_heartbeat_, safety = safety_heartbeat_, ns = robot_hw_nh.getNamespace()](
+          const ros::SteadyTimerEvent&) {
         const auto robot_misses = robot->takeMisses();
         const auto safety_misses = safety->takeMisses();
         if (robot_misses || safety_misses)
-          ROS_WARN("Mode publisher trylock misses in last interval: robot=%u safety=%u", robot_misses, safety_misses);
+          ROS_WARN("[%s] Mode publisher trylock misses in last interval: robot=%u safety=%u", ns.c_str(), robot_misses,
+                   safety_misses);
       });
 
   // Set the speed slider fraction used by the robot's execution. Values should be between 0 and 1.

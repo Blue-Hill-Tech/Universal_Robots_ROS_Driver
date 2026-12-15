@@ -318,7 +318,7 @@ protected:
   std::unique_ptr<realtime_tools::RealtimePublisher<ur_dashboard_msgs::RobotMode>> robot_mode_pub_;
   std::unique_ptr<realtime_tools::RealtimePublisher<ur_dashboard_msgs::SafetyMode>> safety_mode_pub_;
   std::shared_ptr<ModeHeartbeat> robot_heartbeat_, safety_heartbeat_;
-  ros::WallTimer mode_miss_timer_;
+  ros::SteadyTimer mode_miss_timer_;
 
   ros::ServiceServer set_speed_slider_srv_;
   ros::ServiceServer set_io_srv_;
