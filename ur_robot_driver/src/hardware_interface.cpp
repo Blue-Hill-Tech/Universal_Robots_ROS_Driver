@@ -430,6 +430,17 @@ bool HardwareInterface::init(ros::NodeHandle& root_nh, ros::NodeHandle& robot_hw
   safety_mode_pub_.reset(
       new realtime_tools::RealtimePublisher<ur_dashboard_msgs::SafetyMode>(robot_hw_nh, "safety_mode", 1, true));
 
+  robot_heartbeat_ = std::make_shared<ModeHeartbeat>();
+  safety_heartbeat_ = std::make_shared<ModeHeartbeat>();
+  // Report failed handoffs off the RT thread. The callback owns no hardware interface reference.
+  mode_miss_timer_ = robot_hw_nh.createWallTimer(
+      ros::WallDuration(30.0), [robot = robot_heartbeat_, safety = safety_heartbeat_](const ros::WallTimerEvent&) {
+        const auto robot_misses = robot->takeMisses();
+        const auto safety_misses = safety->takeMisses();
+        if (robot_misses || safety_misses)
+          ROS_WARN("Mode publisher trylock misses in last interval: robot=%u safety=%u", robot_misses, safety_misses);
+      });
+
   // Set the speed slider fraction used by the robot's execution. Values should be between 0 and 1.
   // Only set this smaller than 1 if you are using the scaled controllers (as by default) or you know what you're
   // doing. Using this with other controllers might lead to unexpected behaviors.
@@ -674,13 +685,7 @@ void HardwareInterface::read(const ros::Time& time, const ros::Duration& period)
     transformForceTorque();
     publishPose();
 
-    static auto last_publish_heartbeat_time = ros::Time(0);
-    if(ros::Time::now() - last_publish_heartbeat_time > ros::Duration(1.0) || robot_mode_pub_->msg_.mode != robot_mode_ ||
-      safety_mode_pub_->msg_.mode != safety_mode_)
-    {  
-        publishRobotAndSafetyMode();
-        last_publish_heartbeat_time = ros::Time::now();
-    }
+    publishRobotAndSafetyMode();
 
     // Action feedback for joint trajectory forwarding
     if (joint_forward_controller_running_)
@@ -1332,22 +1337,11 @@ void HardwareInterface::commandCallback(const std_msgs::StringConstPtr& msg)
 
 void HardwareInterface::publishRobotAndSafetyMode()
 {
+  const auto now = std::chrono::steady_clock::now();
   if (robot_mode_pub_)
-  {
-    if (robot_mode_pub_->trylock())
-    {
-      robot_mode_pub_->msg_.mode = robot_mode_;
-      robot_mode_pub_->unlockAndPublish();
-    }
-  }
+    robot_heartbeat_->publish(*robot_mode_pub_, robot_mode_, now);
   if (safety_mode_pub_)
-  {
-    if (safety_mode_pub_->trylock())
-    {
-      safety_mode_pub_->msg_.mode = safety_mode_;
-      safety_mode_pub_->unlockAndPublish();
-    }
-  }
+    safety_heartbeat_->publish(*safety_mode_pub_, safety_mode_, now);
 }
 
 bool HardwareInterface::checkControllerClaims(const std::set<std::string>& claimed_resources)

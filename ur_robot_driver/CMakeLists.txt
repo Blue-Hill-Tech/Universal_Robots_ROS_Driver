@@ -128,6 +128,7 @@ target_link_libraries(controller_stopper_node
 if(CATKIN_ENABLE_TESTING)
   find_package(rostest REQUIRED)
 
+  catkin_add_gtest(mode_heartbeat_test test/mode_heartbeat_test.cpp)
   add_rostest(test/driver.test)
 endif()
 
