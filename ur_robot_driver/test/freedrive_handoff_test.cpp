@@ -179,6 +179,26 @@ TEST(FreedriveHandoffTest, AClaimedSwitchCannotTimeOutAndRaceAnotherRequest)
   EXPECT_TRUE(w.handoff.active());
 }
 
+TEST(FreedriveHandoffTest, InitialReverseConnectionMayTakeLongerThanOneHundredMilliseconds)
+{
+  Writer w;
+  auto result = std::async(std::launch::async, [&] {
+    return w.handoff.request(false, [](bool enabled) { return !enabled; }, false);
+  });
+  std::this_thread::sleep_for(milliseconds(150));
+  while (result.wait_for(milliseconds(1)) != std::future_status::ready)
+    w.tick();
+  ASSERT_TRUE(result.get());
+  ASSERT_FALSE(w.frames.empty());
+  EXPECT_EQ(Writer::STOP, w.frames.front());
+  EXPECT_EQ(1, std::count(w.frames.begin(), w.frames.end(), Writer::STOP));
+
+  EXPECT_FALSE(w.handoff.request(false, [](bool) { return true; }, false));
+  w.tick();
+  EXPECT_EQ(Writer::KEEPALIVE, w.frames.back());
+  EXPECT_EQ(1, std::count(w.frames.begin(), w.frames.end(), Writer::STOP));
+}
+
 TEST(FreedriveHandoffTest, AnExpiredOrCancelledRequestCannotReachTheNextProgram)
 {
   Writer w;

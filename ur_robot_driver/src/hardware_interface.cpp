@@ -482,9 +482,9 @@ bool HardwareInterface::init(ros::NodeHandle& root_nh, ros::NodeHandle& robot_hw
   // Enable freedrive through a ROS service
   set_freedrive_srv_ = robot_hw_nh.advertiseService<std_srvs::SetBool::Request, std_srvs::SetBool::Response>(
       "set_freedrive", [&](std_srvs::SetBool::Request& req, std_srvs::SetBool::Response& resp) {
-        resp.success = robot_program_running_ && freedrive_.request(req.data, [this](bool enabled) {
+        resp.success = freedrive_.request(req.data, [this](bool enabled) {
           return robot_program_running_ && ur_driver_->getRTDEWriter().sendStandardDigitalOutput(7, enabled);
-        });
+        }, robot_program_running_);
         if (!resp.success)
           resp.message = "Unable to confirm FreeDrive switch and output";
         return true;
@@ -786,7 +786,9 @@ void HardwareInterface::read(const ros::Time& time, const ros::Duration& period)
 void HardwareInterface::write(const ros::Time& time, const ros::Duration& period)
 {
   const bool playing = runtime_state_ == static_cast<uint32_t>(rtde::RUNTIME_STATE::PLAYING);
-  if (!robot_program_running_ || !playing)
+  // A disconnect callback cancels requests from the old program. A new request
+  // may still be waiting for the initial reverse connection after Play.
+  if (robot_program_running_ && !playing)
     freedrive_.cancelPending();
   if ((playing || runtime_state_ == static_cast<uint32_t>(rtde::RUNTIME_STATE::PAUSING)) &&
       robot_program_running_ && (!non_blocking_read_ || packet_read_))

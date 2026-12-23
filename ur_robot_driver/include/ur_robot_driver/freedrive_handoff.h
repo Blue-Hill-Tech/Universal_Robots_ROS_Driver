@@ -13,14 +13,28 @@ class FreedriveHandoff
 {
 public:
   template <class Report>
-  bool request(bool enable, Report report)
+  bool request(bool enable, Report report, bool program_running = true)
   {
+    const auto start = std::chrono::steady_clock::now();
     auto expected = State::IDLE;
     const auto request = enable ? State::ENTER : State::EXIT;
-    if (!state_.compare_exchange_strong(expected, request))
+    if (!state_.compare_exchange_strong(expected, State::RESERVING))
       return false;
 
-    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(100);
+    // If the link returns between application retries, do not emit a target
+    // before the caller has established a known mode on this program.
+    if (!program_running)
+      mode_ = Mode::UNKNOWN;
+
+    // Keep the previous three 100 ms retries as one wait for a slow reverse link.
+    // Only a fresh PLAYING cycle can claim the request. Never repeat a sent frame.
+    deadline_ = start + std::chrono::milliseconds(program_running ? 100 : 300);
+    expected = State::RESERVING;
+    if (!state_.compare_exchange_strong(expected, request))
+    {
+      state_ = State::IDLE;  // Cancelled while preparing the request.
+      return false;
+    }
     while (true)
     {
       const auto state = state_.load();
@@ -33,7 +47,7 @@ public:
         return success;
       }
       // Never time out a claimed packet and then report failure while it is being sent.
-      if (state == request && std::chrono::steady_clock::now() >= deadline)
+      if (state == request && std::chrono::steady_clock::now() >= deadline_)
       {
         expected = request;
         if (state_.compare_exchange_strong(expected, State::IDLE))
@@ -46,8 +60,9 @@ public:
   void cancelPending()
   {
     auto state = state_.load();
-    if (state == State::ENTER || state == State::EXIT)
-      state_.compare_exchange_strong(state, State::FAILED);
+    while (state == State::RESERVING || state == State::ENTER || state == State::EXIT)
+      if (state_.compare_exchange_strong(state, State::FAILED))
+        return;
   }
 
   // A claimed request consumes this entire write cycle, including failed sends.
@@ -59,6 +74,12 @@ public:
       return false;
     if (!state_.compare_exchange_strong(state, State::WRITING))
       return false;
+    // Enforce expiry here too if the service thread has been descheduled.
+    if (std::chrono::steady_clock::now() >= deadline_)
+    {
+      state_ = State::FAILED;
+      return false;
+    }
     const bool enable = state == State::ENTER;
     // Suppress targets until the reverse frame and output request have both succeeded.
     mode_ = Mode::UNKNOWN;
@@ -96,18 +117,17 @@ public:
   // with fresh feedback. A late service reply cannot enable a target mid-cycle.
   bool resetForExit()
   {
-    if (mode_ != Mode::RESET_REQUIRED)
-      return false;
-    mode_ = Mode::CONTROL;
-    return true;
+    auto expected = Mode::RESET_REQUIRED;
+    return mode_.compare_exchange_strong(expected, Mode::CONTROL);
   }
 
   bool active() const { return mode_ == Mode::FREEDRIVE; }
   bool allowsMotion() const { return mode_ == Mode::CONTROL; }
 
 private:
-  enum class State { IDLE, ENTER, EXIT, WRITING, SENT, FAILED, FORWARDING, TRAJECTORY, DONE };
+  enum class State { IDLE, RESERVING, ENTER, EXIT, WRITING, SENT, FAILED, FORWARDING, TRAJECTORY, DONE };
   enum class Mode { CONTROL, FREEDRIVE, UNKNOWN, RESET_REQUIRED };
+  std::chrono::steady_clock::time_point deadline_;  // Published by ENTER/EXIT, read only by the owner.
   std::atomic<State> state_{ State::IDLE };
   std::atomic<Mode> mode_{ Mode::CONTROL };
 };
