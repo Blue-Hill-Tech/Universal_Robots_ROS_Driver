@@ -29,6 +29,7 @@
 #ifndef UR_ROBOT_DRIVER_ROS_DASHBOARD_CLIENT_H_INCLUDED
 #define UR_ROBOT_DRIVER_ROS_DASHBOARD_CLIENT_H_INCLUDED
 
+#include <mutex>
 #include <regex>
 
 #include <ros/ros.h>
@@ -76,7 +77,7 @@ private:
   {
     return nh_.advertiseService<std_srvs::Trigger::Request, std_srvs::Trigger::Response>(
         topic, [&, command, expected](std_srvs::Trigger::Request& req, std_srvs::Trigger::Response& resp) {
-          resp.message = this->client_.sendAndReceive(command);
+          resp.message = sendAndReceive(command);
           resp.success = std::regex_match(resp.message, std::regex(expected));
           return true;
         });
@@ -94,6 +95,10 @@ private:
                                 ur_dashboard_msgs::IsInRemoteControl::Response& resp);
 
   bool connect();
+  std::string sendAndReceive(const std::string& command, bool quit = false);
+
+  std::mutex command_mutex_;
+  std::mutex connection_mutex_;
 
   ros::NodeHandle nh_;
   urcl::DashboardClient client_;

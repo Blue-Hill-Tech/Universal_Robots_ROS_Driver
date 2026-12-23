@@ -482,34 +482,19 @@ bool HardwareInterface::init(ros::NodeHandle& root_nh, ros::NodeHandle& robot_hw
   // Enable freedrive through a ROS service
   set_freedrive_srv_ = robot_hw_nh.advertiseService<std_srvs::SetBool::Request, std_srvs::SetBool::Response>(
       "set_freedrive", [&](std_srvs::SetBool::Request& req, std_srvs::SetBool::Response& resp) {
-        int retry = 0;
-        if(req.data) {
-          resp.success = ur_driver_->writeFreedriveControlMessage(urcl::control::FreedriveControlMessage::FREEDRIVE_START);
-          while(!resp.success && retry < 3) {
-            ros::Duration(0.1).sleep();
-            resp.success = ur_driver_->writeFreedriveControlMessage(urcl::control::FreedriveControlMessage::FREEDRIVE_START);
-            retry++;
-          }
-          in_freedrive_ = true;
-        } else {
-          resp.success = ur_driver_->writeFreedriveControlMessage(urcl::control::FreedriveControlMessage::FREEDRIVE_STOP);
-          while(!resp.success && retry < 3) {
-            ros::Duration(0.1).sleep();
-            resp.success = ur_driver_->writeFreedriveControlMessage(urcl::control::FreedriveControlMessage::FREEDRIVE_STOP);
-            retry++;
-          }
-          controller_reset_necessary_ = true;
-          in_freedrive_ = false;
-        }
-        ur_driver_->getRTDEWriter().sendStandardDigitalOutput(7, in_freedrive_);
+        resp.success = freedrive_.request(req.data, [this](bool enabled) {
+          return robot_program_running_ && ur_driver_->getRTDEWriter().sendStandardDigitalOutput(7, enabled);
+        }, robot_program_running_);
+        if (!resp.success)
+          resp.message = "Unable to confirm FreeDrive switch and output";
         return true;
       });
-  ur_driver_->getRTDEWriter().sendStandardDigitalOutput(7, in_freedrive_);
+  ur_driver_->getRTDEWriter().sendStandardDigitalOutput(7, false);
 
   // Reset revolution counter through a ROS service
   reset_revolution_counter_srv_ = robot_hw_nh.advertiseService<ur_msgs::SetPayload::Request, ur_msgs::SetPayload::Response>(
       "reset_revolution_counter", [&](ur_msgs::SetPayload::Request& req, ur_msgs::SetPayload::Response& resp) {
-        if(in_freedrive_) {
+        if (freedrive_.active()) {
           resp.success = this->ur_driver_->resetRevolutionCounter(req.mass);
         } else {
           resp.success = false;
@@ -606,9 +591,9 @@ void HardwareInterface::read(const ros::Time& time, const ros::Duration& period)
   robot_status_resource_.error_code = 0;
 
   std::unique_ptr<rtde::DataPackage> data_pkg = ur_driver_->getDataPackage();
+  packet_read_ = static_cast<bool>(data_pkg);
   if (data_pkg)
   {
-    packet_read_ = true;
     readData(data_pkg, "actual_q", joint_positions_);
     readData(data_pkg, "actual_qd", joint_velocities_);
     readData(data_pkg, "target_q", target_joint_positions_);
@@ -800,11 +785,25 @@ void HardwareInterface::read(const ros::Time& time, const ros::Duration& period)
 
 void HardwareInterface::write(const ros::Time& time, const ros::Duration& period)
 {
-  if ((runtime_state_ == static_cast<uint32_t>(rtde::RUNTIME_STATE::PLAYING) ||
-       runtime_state_ == static_cast<uint32_t>(rtde::RUNTIME_STATE::PAUSING)) &&
+  const bool playing = runtime_state_ == static_cast<uint32_t>(rtde::RUNTIME_STATE::PLAYING);
+  // A disconnect callback cancels requests from the old program. A new request
+  // may still be waiting for the initial reverse connection after Play.
+  if (robot_program_running_ && !playing)
+    freedrive_.cancelPending();
+  if ((playing || runtime_state_ == static_cast<uint32_t>(rtde::RUNTIME_STATE::PAUSING)) &&
       robot_program_running_ && (!non_blocking_read_ || packet_read_))
   {
-    if (in_freedrive_ || in_forcemode_) {
+    if (packet_read_ && playing && freedrive_.dispatch([this](bool enable) {
+          using Command = urcl::control::FreedriveControlMessage;
+          const auto command = enable ? Command::FREEDRIVE_START : Command::FREEDRIVE_STOP;
+          return ur_driver_->writeFreedriveControlMessage(command);
+        }))
+    {
+      packet_read_ = false;
+      return;
+    }
+    if (!freedrive_.allowsMotion() || in_forcemode_)
+    {
       static int error_counter = 0;
       if(!ur_driver_->writeKeepalive()) {
         ROS_ERROR("Could send fresh data package to robot");
@@ -1045,6 +1044,11 @@ void HardwareInterface::handleRobotProgramState(bool program_running)
     controller_reset_necessary_ = true;
   }
   robot_program_running_ = program_running;
+  if (!program_running)
+  {
+    freedrive_.cancelPending();
+    freedrive_.trajectoryDone();
+  }
   std_msgs::Bool msg;
   msg.data = robot_program_running_;
   program_state_pub_.publish(msg);
@@ -1052,15 +1056,10 @@ void HardwareInterface::handleRobotProgramState(bool program_running)
 
 bool HardwareInterface::shouldResetControllers()
 {
-  if (controller_reset_necessary_)
-  {
-    controller_reset_necessary_ = false;
-    return true;
-  }
-  else
-  {
-    return false;
-  }
+  const bool reset = controller_reset_necessary_.exchange(false);
+  const bool playing = runtime_state_ == static_cast<uint32_t>(rtde::RUNTIME_STATE::PLAYING);
+  const bool exiting = packet_read_ && playing && robot_program_running_ && freedrive_.resetForExit();
+  return reset || exiting;
 }
 
 void HardwareInterface::extractToolPose(const ros::Time& timestamp)
@@ -1203,6 +1202,8 @@ bool HardwareInterface::stopControl(std_srvs::TriggerRequest& req, std_srvs::Tri
   if (isRobotProgramRunning())
   {
     robot_program_running_ = false;
+    freedrive_.cancelPending();
+    freedrive_.trajectoryDone();
     res.success = true;
     res.message = "Deactivated control";
   }
@@ -1376,7 +1377,14 @@ void HardwareInterface::startJointInterpolation(const hardware_interface::JointT
 {
   size_t point_number = trajectory.trajectory.points.size();
   ROS_DEBUG("Starting joint-based trajectory forward");
-  ur_driver_->writeTrajectoryControlMessage(urcl::control::TrajectoryControlMessage::TRAJECTORY_START, point_number);
+  if (!freedrive_.forward([&] {
+        return ur_driver_->writeTrajectoryControlMessage(urcl::control::TrajectoryControlMessage::TRAJECTORY_START,
+                                                         point_number);
+      }))
+  {
+    jnt_traj_interface_.setDone(hardware_interface::ExecutionState::ABORTED);
+    return;
+  }
   double last_time = 0.0;
   for (size_t i = 0; i < point_number; i++)
   {
@@ -1399,7 +1407,14 @@ void HardwareInterface::startCartesianInterpolation(const hardware_interface::Ca
 {
   size_t point_number = trajectory.trajectory.points.size();
   ROS_DEBUG("Starting cartesian trajectory forward");
-  ur_driver_->writeTrajectoryControlMessage(urcl::control::TrajectoryControlMessage::TRAJECTORY_START, point_number);
+  if (!freedrive_.forward([&] {
+        return ur_driver_->writeTrajectoryControlMessage(urcl::control::TrajectoryControlMessage::TRAJECTORY_START,
+                                                         point_number);
+      }))
+  {
+    cart_traj_interface_.setDone(hardware_interface::ExecutionState::ABORTED);
+    return;
+  }
   double last_time = 0.0;
   for (size_t i = 0; i < point_number; i++)
   {
@@ -1426,11 +1441,15 @@ void HardwareInterface::startCartesianInterpolation(const hardware_interface::Ca
 void HardwareInterface::cancelInterpolation()
 {
   ROS_DEBUG("Cancelling Trajectory");
-  ur_driver_->writeTrajectoryControlMessage(urcl::control::TrajectoryControlMessage::TRAJECTORY_CANCEL);
+  if (!freedrive_.forward([this] {
+        return ur_driver_->writeTrajectoryControlMessage(urcl::control::TrajectoryControlMessage::TRAJECTORY_CANCEL);
+      }, /*cancel=*/true))
+    ROS_WARN("Could not send trajectory cancellation");
 }
 
 void HardwareInterface::passthroughTrajectoryDoneCb(urcl::control::TrajectoryResult result)
 {
+  freedrive_.trajectoryDone();
   hardware_interface::ExecutionState final_state;
   switch (result)
   {

@@ -27,6 +27,7 @@
 //----------------------------------------------------------------------
 
 #include <ur_robot_driver/dashboard_client_ros.h>
+#include <ur_client_library/exceptions.h>
 
 namespace ur_driver
 {
@@ -89,7 +90,7 @@ DashboardClientROS::DashboardClientROS(const ros::NodeHandle& nh, const std::str
       nh_.advertiseService<ur_dashboard_msgs::GetLoadedProgram::Request, ur_dashboard_msgs::GetLoadedProgram::Response>(
           "get_loaded_program",
           [&](ur_dashboard_msgs::GetLoadedProgram::Request& req, ur_dashboard_msgs::GetLoadedProgram::Response& resp) {
-            resp.answer = this->client_.sendAndReceive("get loaded program\n");
+            resp.answer = sendAndReceive("get loaded program\n");
             std::smatch match;
             std::regex expected("Loaded program: (.+)");
             resp.success = std::regex_match(resp.answer, match, expected);
@@ -104,7 +105,7 @@ DashboardClientROS::DashboardClientROS(const ros::NodeHandle& nh, const std::str
   load_installation_service_ =
       nh_.advertiseService<ur_dashboard_msgs::Load::Request, ur_dashboard_msgs::Load::Response>(
           "load_installation", [&](ur_dashboard_msgs::Load::Request& req, ur_dashboard_msgs::Load::Response& resp) {
-            resp.answer = this->client_.sendAndReceive("load installation " + req.filename + "\n");
+            resp.answer = sendAndReceive("load installation " + req.filename + "\n");
             resp.success = std::regex_match(resp.answer, std::regex("Loading installation: .+"));
             return true;
           });
@@ -112,7 +113,7 @@ DashboardClientROS::DashboardClientROS(const ros::NodeHandle& nh, const std::str
   // Load a robot program from a file
   load_program_service_ = nh_.advertiseService<ur_dashboard_msgs::Load::Request, ur_dashboard_msgs::Load::Response>(
       "load_program", [&](ur_dashboard_msgs::Load::Request& req, ur_dashboard_msgs::Load::Response& resp) {
-        resp.answer = this->client_.sendAndReceive("load " + req.filename + "\n");
+        resp.answer = sendAndReceive("load " + req.filename + "\n");
         resp.success = std::regex_match(resp.answer, std::regex("Loading program: .+"));
         return true;
       });
@@ -127,7 +128,7 @@ DashboardClientROS::DashboardClientROS(const ros::NodeHandle& nh, const std::str
   // Service to show a popup on the UR Teach pendant.
   popup_service_ = nh_.advertiseService<ur_dashboard_msgs::Popup::Request, ur_dashboard_msgs::Popup::Response>(
       "popup", [&](ur_dashboard_msgs::Popup::Request& req, ur_dashboard_msgs::Popup::Response& resp) {
-        resp.answer = this->client_.sendAndReceive("popup " + req.message + "\n");
+        resp.answer = sendAndReceive("popup " + req.message + "\n");
         resp.success = std::regex_match(resp.answer, std::regex("showing popup"));
 
         return true;
@@ -138,7 +139,7 @@ DashboardClientROS::DashboardClientROS(const ros::NodeHandle& nh, const std::str
       nh_.advertiseService<ur_dashboard_msgs::GetProgramState::Request, ur_dashboard_msgs::GetProgramState::Response>(
           "program_state",
           [&](ur_dashboard_msgs::GetProgramState::Request& req, ur_dashboard_msgs::GetProgramState::Response& resp) {
-            resp.answer = this->client_.sendAndReceive("programState\n");
+            resp.answer = sendAndReceive("programState\n");
             std::smatch match;
             std::regex expected("(STOPPED|PLAYING|PAUSED) (.+)");
             resp.success = std::regex_match(resp.answer, match, expected);
@@ -160,7 +161,7 @@ DashboardClientROS::DashboardClientROS(const ros::NodeHandle& nh, const std::str
   add_to_log_service_ =
       nh_.advertiseService<ur_dashboard_msgs::AddToLog::Request, ur_dashboard_msgs::AddToLog::Response>(
           "add_to_log", [&](ur_dashboard_msgs::AddToLog::Request& req, ur_dashboard_msgs::AddToLog::Response& resp) {
-            resp.answer = this->client_.sendAndReceive("addToLog " + req.message + "\n");
+            resp.answer = sendAndReceive("addToLog " + req.message + "\n");
             resp.success = std::regex_match(resp.answer, std::regex("(Added log message|No log message to add)"));
 
             return true;
@@ -171,7 +172,7 @@ DashboardClientROS::DashboardClientROS(const ros::NodeHandle& nh, const std::str
       nh_.advertiseService<ur_dashboard_msgs::RawRequest::Request, ur_dashboard_msgs::RawRequest::Response>(
           "raw_request",
           [&](ur_dashboard_msgs::RawRequest::Request& req, ur_dashboard_msgs::RawRequest::Response& resp) {
-            resp.answer = this->client_.sendAndReceive(req.query + "\n");
+            resp.answer = sendAndReceive(req.query + "\n");
             return true;
           });
 
@@ -185,9 +186,8 @@ DashboardClientROS::DashboardClientROS(const ros::NodeHandle& nh, const std::str
   // Disconnect from the dashboard service.
   quit_service_ = nh_.advertiseService<std_srvs::Trigger::Request, std_srvs::Trigger::Response>(
       "quit", [&](std_srvs::Trigger::Request& req, std_srvs::Trigger::Response& resp) {
-        resp.message = this->client_.sendAndReceive("quit\n");
+        resp.message = sendAndReceive("quit\n", true);
         resp.success = std::regex_match(resp.message, std::regex("Disconnected"));
-        client_.disconnect();
         return true;
       });
 }
@@ -195,7 +195,7 @@ DashboardClientROS::DashboardClientROS(const ros::NodeHandle& nh, const std::str
 bool DashboardClientROS::handleRunningQuery(ur_dashboard_msgs::IsProgramRunning::Request& req,
                                             ur_dashboard_msgs::IsProgramRunning::Response& resp)
 {
-  resp.answer = this->client_.sendAndReceive("running\n");
+  resp.answer = sendAndReceive("running\n");
   std::regex expected("Program running: (true|false)");
   std::smatch match;
   resp.success = std::regex_match(resp.answer, match, expected);
@@ -211,7 +211,7 @@ bool DashboardClientROS::handleRunningQuery(ur_dashboard_msgs::IsProgramRunning:
 bool DashboardClientROS::handleSavedQuery(ur_dashboard_msgs::IsProgramSaved::Request& req,
                                           ur_dashboard_msgs::IsProgramSaved::Response& resp)
 {
-  resp.answer = this->client_.sendAndReceive("isProgramSaved\n");
+  resp.answer = sendAndReceive("isProgramSaved\n");
   std::regex expected("(true|false) ([^\\s]+)");
   std::smatch match;
   resp.success = std::regex_match(resp.answer, match, expected);
@@ -228,7 +228,7 @@ bool DashboardClientROS::handleSavedQuery(ur_dashboard_msgs::IsProgramSaved::Req
 bool DashboardClientROS::handleRemoteControlQuery(ur_dashboard_msgs::IsInRemoteControl::Request& req,
                                                   ur_dashboard_msgs::IsInRemoteControl::Response& resp)
 {
-  resp.answer = this->client_.sendAndReceive("is in remote control\n");
+  resp.answer = sendAndReceive("is in remote control\n");
   std::regex expected("(true|false)");
   std::smatch match;
   resp.success = std::regex_match(resp.answer, match, expected);
@@ -244,7 +244,7 @@ bool DashboardClientROS::handleRemoteControlQuery(ur_dashboard_msgs::IsInRemoteC
 bool DashboardClientROS::handleSafetyModeQuery(ur_dashboard_msgs::GetSafetyMode::Request& req,
                                                ur_dashboard_msgs::GetSafetyMode::Response& resp)
 {
-  resp.answer = this->client_.sendAndReceive("safetymode\n");
+  resp.answer = sendAndReceive("safetymode\n");
   std::smatch match;
   std::regex expected("Safetymode: (.+)");
   resp.success = std::regex_match(resp.answer, match, expected);
@@ -302,7 +302,7 @@ bool DashboardClientROS::handleSafetyModeQuery(ur_dashboard_msgs::GetSafetyMode:
 bool DashboardClientROS::handleRobotModeQuery(ur_dashboard_msgs::GetRobotMode::Request& req,
                                               ur_dashboard_msgs::GetRobotMode::Response& resp)
 {
-  resp.answer = this->client_.sendAndReceive("robotmode\n");
+  resp.answer = sendAndReceive("robotmode\n");
   std::smatch match;
   std::regex expected("Robotmode: (.+)");
   resp.success = std::regex_match(resp.answer, match, expected);
@@ -352,8 +352,35 @@ bool DashboardClientROS::handleRobotModeQuery(ur_dashboard_msgs::GetRobotMode::R
   return true;
 }
 
+std::string DashboardClientROS::sendAndReceive(const std::string& command, bool quit)
+{
+  // Serialize the exchange and cleanup, but never queue a command behind a reconnect.
+  std::lock_guard<std::mutex> command_lock(command_mutex_);
+  std::unique_lock<std::mutex> connection_lock(connection_mutex_, std::try_to_lock);
+  if (!connection_lock)
+    throw urcl::UrException("Dashboard reconnect in progress");
+
+  try
+  {
+    auto response = client_.sendAndReceive(command);
+    if (quit)
+      client_.disconnect();
+    return response;
+  }
+  catch (const urcl::UrException&)
+  {
+    // A failed send can leave URCL marked connected. A read timeout closes it already.
+    if (client_.getState() == urcl::comm::SocketState::Connected)
+      client_.disconnect();
+    throw;
+  }
+}
+
 bool DashboardClientROS::connect()
 {
+  std::unique_lock<std::mutex> connection_lock(connection_mutex_, std::try_to_lock);
+  if (!connection_lock)
+    return false;
   timeval tv;
   // Timeout after which a call to the dashboard server will be considered failure if no answer has
   // been received.
