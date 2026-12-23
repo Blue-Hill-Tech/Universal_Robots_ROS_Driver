@@ -1,0 +1,3 @@
+<launch>
+  <test pkg="ur_robot_driver" type="dashboard_reconnect.py" test-name="dashboard_reconnect" time-limit="30" />
+</launch>

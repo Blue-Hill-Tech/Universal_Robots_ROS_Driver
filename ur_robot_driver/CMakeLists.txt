@@ -129,6 +129,7 @@ if(CATKIN_ENABLE_TESTING)
   find_package(rostest REQUIRED)
 
   catkin_add_gtest(freedrive_handoff_test test/freedrive_handoff_test.cpp)
+  add_rostest(test/dashboard_reconnect.test DEPENDENCIES dashboard_client)
   add_rostest(test/driver.test)
 endif()
 
