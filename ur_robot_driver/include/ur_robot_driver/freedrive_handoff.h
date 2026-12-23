@@ -28,7 +28,7 @@ public:
       {
         const bool success = state == State::SENT && report(enable);
         if (success)
-          mode_ = enable ? Mode::FREEDRIVE : Mode::CONTROL;
+          mode_ = enable ? Mode::FREEDRIVE : Mode::RESET_REQUIRED;
         state_ = State::IDLE;
         return success;
       }
@@ -92,12 +92,22 @@ public:
     }
   }
 
+  // Called only by the control loop, immediately before updating controllers
+  // with fresh feedback. A late service reply cannot enable a target mid-cycle.
+  bool resetForExit()
+  {
+    if (mode_ != Mode::RESET_REQUIRED)
+      return false;
+    mode_ = Mode::CONTROL;
+    return true;
+  }
+
   bool active() const { return mode_ == Mode::FREEDRIVE; }
   bool allowsMotion() const { return mode_ == Mode::CONTROL; }
 
 private:
   enum class State { IDLE, ENTER, EXIT, WRITING, SENT, FAILED, FORWARDING, TRAJECTORY, DONE };
-  enum class Mode { CONTROL, FREEDRIVE, UNKNOWN };
+  enum class Mode { CONTROL, FREEDRIVE, UNKNOWN, RESET_REQUIRED };
   std::atomic<State> state_{ State::IDLE };
   std::atomic<Mode> mode_{ Mode::CONTROL };
 };

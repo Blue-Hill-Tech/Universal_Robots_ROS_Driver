@@ -15,9 +15,13 @@ struct Writer
   enum Frame { START, STOP, KEEPALIVE, SERVO };
   FreedriveHandoff handoff;
   std::vector<Frame> frames;
+  int measured = 0;
+  int target = 0;
 
   void tick(bool send_ok = true)
   {
+    if (handoff.resetForExit())
+      target = measured;
     if (!handoff.dispatch([&](bool enable) {
           frames.push_back(enable ? START : STOP);
           return send_ok;
@@ -78,6 +82,41 @@ TEST(FreedriveHandoffTest, NoLateServoWhileServiceCallbackIsDescheduled)
   EXPECT_EQ(Writer::SERVO, w.frames.back());
 }
 
+TEST(FreedriveHandoffTest, ExitResetsFromLatestMeasurementAfterDelayedOutput)
+{
+  Writer w;
+  ASSERT_TRUE(w.transfer(true, true, true));
+  std::promise<void> release;
+  auto ready = release.get_future();
+  auto service = std::async(std::launch::async, [&] {
+    return w.handoff.request(false, [&](bool) {
+      ready.wait();
+      return true;
+    });
+  });
+  const auto deadline = steady_clock::now() + seconds(1);
+  while (steady_clock::now() < deadline && w.frames.back() != Writer::STOP)
+  {
+    w.tick();
+    std::this_thread::sleep_for(milliseconds(1));
+  }
+  EXPECT_EQ(Writer::STOP, w.frames.back());
+  for (int i = 0; i < 100; ++i)
+  {
+    ++w.measured;
+    w.tick();
+    EXPECT_EQ(Writer::KEEPALIVE, w.frames.back());
+  }
+  release.set_value();
+  ASSERT_TRUE(service.get());
+  EXPECT_FALSE(w.handoff.allowsMotion());
+  ++w.measured;
+  w.tick();
+  EXPECT_EQ(Writer::SERVO, w.frames.back());
+  EXPECT_EQ(w.measured, w.target);
+  EXPECT_FALSE(w.handoff.resetForExit());
+}
+
 TEST(FreedriveHandoffTest, UncertainTransitionsBlockMotionUntilExplicitSuccessfulExit)
 {
   Writer w;
@@ -93,6 +132,7 @@ TEST(FreedriveHandoffTest, UncertainTransitionsBlockMotionUntilExplicitSuccessfu
   EXPECT_FALSE(w.transfer(false, true, false));
   EXPECT_FALSE(w.handoff.allowsMotion());
   EXPECT_TRUE(w.transfer(false, true, true));
+  w.tick();
   EXPECT_TRUE(w.handoff.allowsMotion());
   EXPECT_TRUE(w.handoff.forward([] { return true; }));
 }

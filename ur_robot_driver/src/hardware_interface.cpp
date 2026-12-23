@@ -794,13 +794,9 @@ void HardwareInterface::write(const ros::Time& time, const ros::Duration& period
     if (packet_read_ && playing && freedrive_.dispatch([this](bool enable) {
           using Command = urcl::control::FreedriveControlMessage;
           const auto command = enable ? Command::FREEDRIVE_START : Command::FREEDRIVE_STOP;
-          const bool sent = ur_driver_->writeFreedriveControlMessage(command);
-          if (sent && !enable)
-            controller_reset_necessary_ = true;
-          return sent;
+          return ur_driver_->writeFreedriveControlMessage(command);
         }))
     {
-      // The next controller update consumes the reset before any new target.
       packet_read_ = false;
       return;
     }
@@ -1058,7 +1054,10 @@ void HardwareInterface::handleRobotProgramState(bool program_running)
 
 bool HardwareInterface::shouldResetControllers()
 {
-  return controller_reset_necessary_.exchange(false);
+  const bool reset = controller_reset_necessary_.exchange(false);
+  const bool playing = runtime_state_ == static_cast<uint32_t>(rtde::RUNTIME_STATE::PLAYING);
+  const bool exiting = packet_read_ && playing && robot_program_running_ && freedrive_.resetForExit();
+  return reset || exiting;
 }
 
 void HardwareInterface::extractToolPose(const ros::Time& timestamp)
