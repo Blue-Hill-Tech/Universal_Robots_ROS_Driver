@@ -63,6 +63,7 @@
 
 #include <ur_client_library/ur/ur_driver.h>
 #include <ur_robot_driver/dashboard_client_ros.h>
+#include <ur_robot_driver/freedrive_handoff.h>
 
 #include <ur_dashboard_msgs/RobotMode.h>
 #include <ur_dashboard_msgs/SafetyMode.h>
@@ -337,20 +338,20 @@ protected:
   double pausing_ramp_up_increment_;
 
   std::string tcp_link_;
-  std::atomic<bool> robot_program_running_;
+  std::atomic<bool> robot_program_running_{ false };
   ros::Publisher program_state_pub_, diagnostics_pub_;
 
-  std::atomic<bool> controller_reset_necessary_;
+  std::atomic<bool> controller_reset_necessary_{ false };
   bool controllers_initialized_;
 
-  bool packet_read_;
+  bool packet_read_{ false };
   bool non_blocking_read_;
 
   std::string robot_ip_;
   std::string tf_prefix_;
 
-  bool in_freedrive_ = false;
-  bool in_forcemode_ = false;
+  FreedriveHandoff freedrive_;
+  std::atomic<bool> in_forcemode_{ false };
 };
 
 }  // namespace ur_driver

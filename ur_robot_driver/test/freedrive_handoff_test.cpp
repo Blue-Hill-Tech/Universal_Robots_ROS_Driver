@@ -1,0 +1,134 @@
+// SPDX-License-Identifier: Apache-2.0
+#include <ur_robot_driver/freedrive_handoff.h>
+#include <gtest/gtest.h>
+#include <future>
+#include <vector>
+
+namespace
+{
+using ur_driver::FreedriveHandoff;
+using namespace std::chrono;
+
+struct Writer
+{
+  enum Frame { START, STOP, KEEPALIVE, SERVO };
+  FreedriveHandoff handoff;
+  std::vector<Frame> frames;
+
+  void tick(bool send_ok = true)
+  {
+    if (!handoff.dispatch([&](bool enable) {
+          frames.push_back(enable ? START : STOP);
+          return send_ok;
+        }))
+      frames.push_back(handoff.allowsMotion() ? SERVO : KEEPALIVE);
+  }
+
+  bool transfer(bool enable, bool send_ok, bool report_ok)
+  {
+    bool reported = false;
+    auto result = std::async(std::launch::async, [&] {
+      return handoff.request(enable, [&](bool target) {
+        EXPECT_EQ(enable, target);
+        reported = true;
+        return report_ok;
+      });
+    });
+    while (result.wait_for(milliseconds(1)) != std::future_status::ready)
+      tick(send_ok);
+    const bool accepted = result.get();
+    EXPECT_EQ(send_ok, reported);
+    return accepted;
+  }
+};
+
+TEST(FreedriveHandoffTest, NoLateServoWhileServiceCallbackIsDescheduled)
+{
+  Writer w;
+  w.tick();
+  std::promise<void> resume;
+  auto suspended = resume.get_future();
+  auto service = std::async(std::launch::async, [&] {
+    return w.handoff.request(true, [&](bool) {
+      suspended.wait();
+      return true;
+    });
+  });
+  const auto deadline = steady_clock::now() + seconds(1);
+  while (steady_clock::now() < deadline && w.frames.back() != Writer::START)
+  {
+    w.tick();
+    std::this_thread::sleep_for(milliseconds(1));
+  }
+  const auto start = w.frames.size() - 1;
+  EXPECT_EQ(Writer::START, w.frames[start]);
+  EXPECT_FALSE(w.handoff.request(false, [](bool) { return true; }));
+  EXPECT_FALSE(w.handoff.forward([] { return true; }));
+  for (int i = 0; i < 100; ++i)
+    w.tick();
+  resume.set_value();
+  EXPECT_TRUE(service.get());
+  for (auto i = start + 1; i < w.frames.size(); ++i)
+    EXPECT_EQ(Writer::KEEPALIVE, w.frames[i]);
+  EXPECT_TRUE(w.transfer(false, true, true));
+  w.tick();
+  EXPECT_EQ(Writer::SERVO, w.frames.back());
+}
+
+TEST(FreedriveHandoffTest, UncertainTransitionsBlockMotionUntilExplicitSuccessfulExit)
+{
+  Writer w;
+  EXPECT_FALSE(w.transfer(true, false, true));
+  EXPECT_FALSE(w.handoff.active());
+  EXPECT_FALSE(w.handoff.allowsMotion());
+  EXPECT_TRUE(w.transfer(true, true, true));
+  EXPECT_TRUE(w.handoff.active());
+  EXPECT_FALSE(w.handoff.forward([] { return true; }));
+  EXPECT_FALSE(w.transfer(false, false, true));
+  w.tick();
+  EXPECT_EQ(Writer::KEEPALIVE, w.frames.back());
+  EXPECT_FALSE(w.transfer(false, true, false));
+  EXPECT_FALSE(w.handoff.allowsMotion());
+  EXPECT_TRUE(w.transfer(false, true, true));
+  EXPECT_TRUE(w.handoff.allowsMotion());
+  EXPECT_TRUE(w.handoff.forward([] { return true; }));
+}
+
+TEST(FreedriveHandoffTest, AClaimedSwitchCannotTimeOutAndRaceAnotherRequest)
+{
+  Writer w;
+  auto result = std::async(std::launch::async, [&] {
+    return w.handoff.request(true, [](bool) { return true; });
+  });
+  bool claimed = false;
+  while (result.wait_for(milliseconds(1)) != std::future_status::ready)
+  {
+    if (w.handoff.dispatch([&](bool enable) {
+          std::this_thread::sleep_for(milliseconds(120));
+          w.handoff.cancelPending();
+          EXPECT_FALSE(w.handoff.request(false, [](bool) { return true; }));
+          return enable;
+        }))
+      claimed = true;
+  }
+  EXPECT_TRUE(claimed);
+  EXPECT_TRUE(result.get());
+  EXPECT_TRUE(w.handoff.active());
+}
+
+TEST(FreedriveHandoffTest, AnExpiredOrCancelledRequestCannotReachTheNextProgram)
+{
+  Writer w;
+  EXPECT_FALSE(w.handoff.request(true, [](bool) { return true; }));
+  w.tick();
+  EXPECT_EQ(Writer::SERVO, w.frames.back());
+  auto result = std::async(std::launch::async, [&] {
+    return w.handoff.request(true, [](bool) { return true; });
+  });
+  while (result.wait_for(milliseconds(1)) != std::future_status::ready)
+    w.handoff.cancelPending();
+  EXPECT_FALSE(result.get());
+  w.tick();
+  EXPECT_EQ(Writer::SERVO, w.frames.back());
+}
+}  // namespace
