@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #include <ur_robot_driver/freedrive_handoff.h>
 #include <gtest/gtest.h>
+#include <algorithm>
 #include <future>
 #include <vector>
 
@@ -26,6 +27,7 @@ struct Writer
 
   bool transfer(bool enable, bool send_ok, bool report_ok)
   {
+    const auto first = frames.size();
     bool reported = false;
     auto result = std::async(std::launch::async, [&] {
       return handoff.request(enable, [&](bool target) {
@@ -37,7 +39,8 @@ struct Writer
     while (result.wait_for(milliseconds(1)) != std::future_status::ready)
       tick(send_ok);
     const bool accepted = result.get();
-    EXPECT_EQ(send_ok, reported);
+    const bool dispatched = std::find(frames.begin() + first, frames.end(), enable ? START : STOP) != frames.end();
+    EXPECT_EQ(send_ok && dispatched, reported);
     return accepted;
   }
 };
@@ -92,6 +95,26 @@ TEST(FreedriveHandoffTest, UncertainTransitionsBlockMotionUntilExplicitSuccessfu
   EXPECT_TRUE(w.transfer(false, true, true));
   EXPECT_TRUE(w.handoff.allowsMotion());
   EXPECT_TRUE(w.handoff.forward([] { return true; }));
+}
+
+TEST(FreedriveHandoffTest, ActiveTrajectoryRetainsCancellationUntilItsResult)
+{
+  Writer w;
+  ASSERT_TRUE(w.handoff.forward([] { return true; }));
+  // A pending switch must not take the slot needed by a trajectory cancel.
+  EXPECT_FALSE(w.transfer(true, true, true));
+  EXPECT_TRUE(w.handoff.allowsMotion());
+  EXPECT_FALSE(w.handoff.forward([] { return false; }, true));
+  EXPECT_FALSE(w.transfer(true, true, true));
+  EXPECT_TRUE(w.handoff.forward([&] {
+    w.handoff.trajectoryDone();
+    EXPECT_FALSE(w.handoff.forward([] { return true; }));
+    return true;
+  }, true));
+  EXPECT_FALSE(w.handoff.forward([] { return false; }));
+  EXPECT_TRUE(w.handoff.forward([] { return true; }));
+  w.handoff.trajectoryDone();
+  EXPECT_TRUE(w.transfer(true, true, true));
 }
 
 TEST(FreedriveHandoffTest, AClaimedSwitchCannotTimeOutAndRaceAnotherRequest)

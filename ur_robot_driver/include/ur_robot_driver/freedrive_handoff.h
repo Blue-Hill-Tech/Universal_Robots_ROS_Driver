@@ -67,23 +67,36 @@ public:
     return true;
   }
 
-  // Passthrough controllers can also send reverse frames from goal callbacks.
+  // A forwarded trajectory owns the reverse channel until its result arrives.
+  // FreeDrive must not take the slot needed to cancel an active goal.
   template <class Send>
-  bool forward(Send send)
+  bool forward(Send send, bool cancel = false)
   {
-    auto expected = State::IDLE;
+    auto expected = cancel ? State::TRAJECTORY : State::IDLE;
     if (!state_.compare_exchange_strong(expected, State::FORWARDING))
       return false;
     const bool sent = allowsMotion() && send();
-    state_ = State::IDLE;
+    expected = State::FORWARDING;
+    if (!state_.compare_exchange_strong(expected, (sent || cancel) ? State::TRAJECTORY : State::IDLE))
+      state_ = State::IDLE;  // The result or disconnect arrived during the write.
     return sent;
+  }
+
+  void trajectoryDone()
+  {
+    auto state = state_.load();
+    while (state == State::TRAJECTORY || state == State::FORWARDING)
+    {
+      if (state_.compare_exchange_strong(state, state == State::TRAJECTORY ? State::IDLE : State::DONE))
+        return;
+    }
   }
 
   bool active() const { return mode_ == Mode::FREEDRIVE; }
   bool allowsMotion() const { return mode_ == Mode::CONTROL; }
 
 private:
-  enum class State { IDLE, ENTER, EXIT, FORWARDING, WRITING, SENT, FAILED };
+  enum class State { IDLE, ENTER, EXIT, WRITING, SENT, FAILED, FORWARDING, TRAJECTORY, DONE };
   enum class Mode { CONTROL, FREEDRIVE, UNKNOWN };
   std::atomic<State> state_{ State::IDLE };
   std::atomic<Mode> mode_{ Mode::CONTROL };

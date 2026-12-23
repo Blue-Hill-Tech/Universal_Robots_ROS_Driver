@@ -1047,7 +1047,10 @@ void HardwareInterface::handleRobotProgramState(bool program_running)
   }
   robot_program_running_ = program_running;
   if (!program_running)
+  {
     freedrive_.cancelPending();
+    freedrive_.trajectoryDone();
+  }
   std_msgs::Bool msg;
   msg.data = robot_program_running_;
   program_state_pub_.publish(msg);
@@ -1199,6 +1202,7 @@ bool HardwareInterface::stopControl(std_srvs::TriggerRequest& req, std_srvs::Tri
   {
     robot_program_running_ = false;
     freedrive_.cancelPending();
+    freedrive_.trajectoryDone();
     res.success = true;
     res.message = "Deactivated control";
   }
@@ -1438,12 +1442,13 @@ void HardwareInterface::cancelInterpolation()
   ROS_DEBUG("Cancelling Trajectory");
   if (!freedrive_.forward([this] {
         return ur_driver_->writeTrajectoryControlMessage(urcl::control::TrajectoryControlMessage::TRAJECTORY_CANCEL);
-      }))
+      }, /*cancel=*/true))
     ROS_WARN("Could not send trajectory cancellation");
 }
 
 void HardwareInterface::passthroughTrajectoryDoneCb(urcl::control::TrajectoryResult result)
 {
+  freedrive_.trajectoryDone();
   hardware_interface::ExecutionState final_state;
   switch (result)
   {
