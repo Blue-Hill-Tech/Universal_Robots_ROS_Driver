@@ -115,6 +115,10 @@ public:
    * \param period Duration of current control loop iteration
    */
   virtual void read(const ros::Time& time, const ros::Duration& period) override;
+  bool emptyPoll() const
+  {
+    return empty_poll_;
+  }
   bool hasFreshPacket() const
   {
     return packet_read_;
@@ -350,6 +354,7 @@ protected:
   bool controllers_initialized_;
 
   PacketRead packet_health_;
+  bool empty_poll_{ false };
   bool packet_read_{ false };
   bool non_blocking_read_;
 

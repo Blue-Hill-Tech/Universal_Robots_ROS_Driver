@@ -14,28 +14,37 @@ public:
 
   Result observe(bool fresh, bool non_blocking, Clock::time_point now = Clock::now())
   {
-    if (non_blocking)
+    using std::chrono::milliseconds;
+    if (!started_)
     {
-      // Empty polls are normal. Apply the blocking read's 100 ms bound
-      // even when no poll ran between the last sample and reconnection.
-      const bool stale = now - last_packet_ >= std::chrono::milliseconds(100);
-      if (fresh)
-        last_packet_ = now;
-      if (stale)
-        return TIMEOUT;
-      return fresh ? FRESH : EMPTY;
+      started_ = true;
+      last_packet_ = now;
     }
+    const auto gap = now - last_packet_;
     if (fresh)
     {
+      last_packet_ = now;
       misses_ = 0;
-      return FRESH;
+      restarted_ = false;
+      return gap >= milliseconds(100) ? TIMEOUT : FRESH;
     }
-    // Preserve the existing 52-read (about 5.2 s) restart threshold per outage.
-    return ++misses_ >= 52 ? RESTART : TIMEOUT;
+    if (non_blocking && gap < milliseconds(100))
+      return EMPTY;
+
+    // A blocking read waits up to 100 ms. Empty nonblocking polls are
+    // unbounded in number, so use elapsed time for those instead.
+    if (!restarted_ && (non_blocking ? gap >= milliseconds(5200) : ++misses_ >= 52))
+    {
+      restarted_ = true;
+      return RESTART;
+    }
+    return TIMEOUT;
   }
 
 private:
-  Clock::time_point last_packet_ = Clock::now();
+  Clock::time_point last_packet_{};
+  bool started_ = false;
+  bool restarted_ = false;
   unsigned misses_ = 0;
 };
 }  // namespace ur_driver

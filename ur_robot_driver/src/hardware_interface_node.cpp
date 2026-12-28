@@ -29,6 +29,7 @@
 #include <controller_manager/controller_manager.h>
 
 #include <csignal>
+#include <thread>
 #include <ur_robot_driver/hardware_interface.h>
 #include <ur_robot_driver/urcl_log_handler.h>
 
@@ -142,17 +143,28 @@ int main(int argc, char** argv)
     // Receive current state from robot
     g_hw_interface->read(timestamp, period);
 
-    // Get current time and elapsed time since last read
+    if (!g_hw_interface->hasFreshPacket())
+    {
+      if (g_hw_interface->emptyPoll())
+      {
+        std::this_thread::sleep_for(std::chrono::microseconds(100));
+        continue;
+      }
+      // Service controller switches and stop active goals on timeout.
+      // Freeze the sample timestamp and leave the reset pending for the
+      // first fresh state. Never issue a command from the stale sample.
+      cm.update(timestamp, ros::Duration(expected_cycle_time), true);
+      std::this_thread::sleep_for(std::chrono::duration<double>(expected_cycle_time));
+      continue;
+    }
+
     timestamp = ros::Time::now();
     stopwatch_now = std::chrono::steady_clock::now();
-    period.fromSec(std::chrono::duration_cast<std::chrono::duration<double>>(stopwatch_now - stopwatch_last).count());
-
-    // Measure the controller period between samples, not between empty polls.
-    if (!g_hw_interface->hasFreshPacket())
-      continue;
+    period.fromSec(std::chrono::duration<double>(stopwatch_now - stopwatch_last).count());
     stopwatch_last = stopwatch_now;
     const bool reset = g_hw_interface->shouldResetControllers();
-    if (reset)
+    // Do not catch up an entire gap in a single servo command.
+    if (reset || period.toSec() > 2 * expected_cycle_time)
       period.fromSec(expected_cycle_time);
     cm.update(timestamp, period, reset);
 

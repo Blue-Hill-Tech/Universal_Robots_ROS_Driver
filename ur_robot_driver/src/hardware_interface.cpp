@@ -592,6 +592,7 @@ void HardwareInterface::read(const ros::Time& time, const ros::Duration& period)
 
   std::unique_ptr<rtde::DataPackage> data_pkg = ur_driver_->getDataPackage();
   const auto result = packet_health_.observe(static_cast<bool>(data_pkg), non_blocking_read_);
+  empty_poll_ = result == PacketRead::EMPTY;
   packet_read_ = static_cast<bool>(data_pkg);
   if (data_pkg)
   {

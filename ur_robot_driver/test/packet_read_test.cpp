@@ -21,6 +21,7 @@ TEST(PacketReadTest, RestartsOnSustainedLoss)
   for (int i = 0; i < 51; ++i)
     EXPECT_EQ(PacketRead::TIMEOUT, read.observe(false, false));
   EXPECT_EQ(PacketRead::RESTART, read.observe(false, false));
+  EXPECT_EQ(PacketRead::TIMEOUT, read.observe(false, false));
   EXPECT_EQ(PacketRead::FRESH, read.observe(true, false));
   EXPECT_EQ(PacketRead::TIMEOUT, read.observe(false, false));
 }
@@ -39,6 +40,28 @@ TEST(PacketReadTest, EmptyPollsAreBoundedByElapsedTime)
   EXPECT_EQ(PacketRead::TIMEOUT, read.observe(true, true, start + milliseconds(125)));
   EXPECT_EQ(PacketRead::FRESH, read.observe(true, true, start + milliseconds(127)));
   EXPECT_EQ(PacketRead::TIMEOUT, read.observe(true, true, start + milliseconds(300)));
+}
+
+TEST(PacketReadTest, NonBlockingRestartIsOncePerOutageAndStartsAtFirstRead)
+{
+  using std::chrono::milliseconds;
+  PacketRead read;
+  const auto start = PacketRead::Clock::now() + milliseconds(9000);
+  EXPECT_EQ(PacketRead::FRESH, read.observe(true, true, start));
+  EXPECT_EQ(PacketRead::TIMEOUT, read.observe(false, true, start + milliseconds(100)));
+  EXPECT_EQ(PacketRead::RESTART, read.observe(false, true, start + milliseconds(5200)));
+  EXPECT_EQ(PacketRead::TIMEOUT, read.observe(false, true, start + milliseconds(5300)));
+  EXPECT_EQ(PacketRead::TIMEOUT, read.observe(true, true, start + milliseconds(5500)));
+  EXPECT_EQ(PacketRead::RESTART, read.observe(false, true, start + milliseconds(10700)));
+}
+
+TEST(PacketReadTest, DetectsLongGapEvenWhenBlockingReadEventuallySucceeds)
+{
+  PacketRead read;
+  const auto start = PacketRead::Clock::now();
+  EXPECT_EQ(PacketRead::FRESH, read.observe(true, false, start));
+  EXPECT_EQ(PacketRead::FRESH, read.observe(true, false, start + std::chrono::milliseconds(24)));
+  EXPECT_EQ(PacketRead::TIMEOUT, read.observe(true, false, start + std::chrono::milliseconds(124)));
 }
 
 int main(int argc, char** argv)
