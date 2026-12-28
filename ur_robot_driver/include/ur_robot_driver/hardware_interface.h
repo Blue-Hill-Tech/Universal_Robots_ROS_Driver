@@ -64,6 +64,7 @@
 #include <ur_client_library/ur/ur_driver.h>
 #include <ur_robot_driver/dashboard_client_ros.h>
 #include <ur_robot_driver/freedrive_handoff.h>
+#include <ur_robot_driver/packet_read.h>
 
 #include <ur_dashboard_msgs/RobotMode.h>
 #include <ur_dashboard_msgs/SafetyMode.h>
@@ -114,6 +115,10 @@ public:
    * \param period Duration of current control loop iteration
    */
   virtual void read(const ros::Time& time, const ros::Duration& period) override;
+  bool hasFreshPacket() const
+  {
+    return packet_read_;
+  }
   /*!
    * \brief Write method of the control loop. Writes target joint positions to the robot to be read
    * by its URCaps program.
@@ -344,6 +349,7 @@ protected:
   std::atomic<bool> controller_reset_necessary_{ false };
   bool controllers_initialized_;
 
+  PacketRead packet_health_;
   bool packet_read_{ false };
   bool non_blocking_read_;
 

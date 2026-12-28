@@ -146,9 +146,15 @@ int main(int argc, char** argv)
     timestamp = ros::Time::now();
     stopwatch_now = std::chrono::steady_clock::now();
     period.fromSec(std::chrono::duration_cast<std::chrono::duration<double>>(stopwatch_now - stopwatch_last).count());
-    stopwatch_last = stopwatch_now;
 
-    cm.update(timestamp, period, g_hw_interface->shouldResetControllers());
+    // Measure the controller period between samples, not between empty polls.
+    if (!g_hw_interface->hasFreshPacket())
+      continue;
+    stopwatch_last = stopwatch_now;
+    const bool reset = g_hw_interface->shouldResetControllers();
+    if (reset)
+      period.fromSec(expected_cycle_time);
+    cm.update(timestamp, period, reset);
 
     g_hw_interface->write(timestamp, period);
     // if (!control_rate.sleep())
