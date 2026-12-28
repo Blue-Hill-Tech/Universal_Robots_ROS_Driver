@@ -579,7 +579,7 @@ void HardwareInterface::readBitsetData(const std::unique_ptr<rtde::DataPackage>&
   }
 }
 
-void HardwareInterface::read(const ros::Time& time, const ros::Duration& period)
+void HardwareInterface::read(const ros::Time& /*time*/, const ros::Duration& period)
 {
   // set defaults
   robot_status_resource_.mode = RobotMode::UNKNOWN;
@@ -657,7 +657,8 @@ void HardwareInterface::read(const ros::Time& time, const ros::Duration& period)
 
 
     // Transform fts measurements to tool frame
-    extractToolPose(time);
+    // The control clock can be frozen across an outage. Stamp the fresh measurement here.
+    extractToolPose(ros::Time::now());
     transformForceTorque();
     publishPose();
 
