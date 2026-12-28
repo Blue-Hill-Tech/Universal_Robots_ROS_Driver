@@ -15,15 +15,35 @@ TEST(PacketReadTest, SuccessfulPacketsSeparateOutages)
   }
 }
 
-TEST(PacketReadTest, RestartsOnSustainedLoss)
+TEST(PacketReadTest, BlockingRestartRequiresElapsedTimeAndConsecutiveMisses)
 {
+  using std::chrono::milliseconds;
   PacketRead read;
-  for (int i = 0; i < 51; ++i)
-    EXPECT_EQ(PacketRead::TIMEOUT, read.observe(false, false));
-  EXPECT_EQ(PacketRead::RESTART, read.observe(false, false));
-  EXPECT_EQ(PacketRead::TIMEOUT, read.observe(false, false));
-  EXPECT_EQ(PacketRead::FRESH, read.observe(true, false));
-  EXPECT_EQ(PacketRead::TIMEOUT, read.observe(false, false));
+  const auto start = PacketRead::Clock::now();
+  EXPECT_EQ(PacketRead::FRESH, read.observe(true, false, start));
+  for (int i = 1; i <= 52; ++i)
+    EXPECT_EQ(PacketRead::TIMEOUT, read.observe(false, false, start + milliseconds(i)));
+  EXPECT_EQ(PacketRead::RESTART, read.observe(false, false, start + milliseconds(5200)));
+  EXPECT_EQ(PacketRead::TIMEOUT, read.observe(true, false, start + milliseconds(5201)));
+  EXPECT_EQ(PacketRead::TIMEOUT, read.observe(false, false, start + milliseconds(11000)));
+}
+
+TEST(PacketReadTest, FailedRestartRetriesOnlyAfterAnotherFullInterval)
+{
+  using std::chrono::milliseconds;
+  for (bool non_blocking : { false, true })
+  {
+    PacketRead read;
+    const auto start = PacketRead::Clock::now();
+    EXPECT_EQ(PacketRead::FRESH, read.observe(true, non_blocking, start));
+    for (int i = 1; i <= 104; ++i)
+    {
+      const auto expected = i % 52 == 0 ? PacketRead::RESTART : PacketRead::TIMEOUT;
+      EXPECT_EQ(expected, read.observe(false, non_blocking, start + milliseconds(100 * i)));
+    }
+    EXPECT_EQ(PacketRead::TIMEOUT, read.observe(true, non_blocking, start + milliseconds(10401)));
+    EXPECT_EQ(PacketRead::FRESH, read.observe(true, non_blocking, start + milliseconds(10403)));
+  }
 }
 
 TEST(PacketReadTest, EmptyPollsAreBoundedByElapsedTime)
@@ -42,7 +62,7 @@ TEST(PacketReadTest, EmptyPollsAreBoundedByElapsedTime)
   EXPECT_EQ(PacketRead::TIMEOUT, read.observe(true, true, start + milliseconds(300)));
 }
 
-TEST(PacketReadTest, NonBlockingRestartIsOncePerOutageAndStartsAtFirstRead)
+TEST(PacketReadTest, NonBlockingRestartIsRateLimitedAndStartsAtFirstRead)
 {
   using std::chrono::milliseconds;
   PacketRead read;
