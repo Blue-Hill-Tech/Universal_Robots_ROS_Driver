@@ -579,7 +579,7 @@ void HardwareInterface::readBitsetData(const std::unique_ptr<rtde::DataPackage>&
   }
 }
 
-void HardwareInterface::read(const ros::Time& time, const ros::Duration& period)
+void HardwareInterface::read(const ros::Time& /*time*/, const ros::Duration& period)
 {
   // set defaults
   robot_status_resource_.mode = RobotMode::UNKNOWN;
@@ -591,6 +591,8 @@ void HardwareInterface::read(const ros::Time& time, const ros::Duration& period)
   robot_status_resource_.error_code = 0;
 
   std::unique_ptr<rtde::DataPackage> data_pkg = ur_driver_->getDataPackage();
+  const auto result = packet_health_.observe(static_cast<bool>(data_pkg), non_blocking_read_);
+  empty_poll_ = result == PacketRead::EMPTY;
   packet_read_ = static_cast<bool>(data_pkg);
   if (data_pkg)
   {
@@ -655,7 +657,8 @@ void HardwareInterface::read(const ros::Time& time, const ros::Duration& period)
 
 
     // Transform fts measurements to tool frame
-    extractToolPose(time);
+    // The control clock can be frozen across an outage. Stamp the fresh measurement here.
+    extractToolPose(ros::Time::now());
     transformForceTorque();
     publishPose();
 
@@ -760,25 +763,15 @@ void HardwareInterface::read(const ros::Time& time, const ros::Duration& period)
       speed_scaling_combined_ = speed_scaling_ * target_speed_fraction_;
     }
   }
-  else
+  if (result == PacketRead::TIMEOUT || result == PacketRead::RESTART)
   {
-    // If reading from RTDE fails, this means that we lost RTDE connection (or that our connection
-    // is not reliable). If we ignore this, the joint_state_controller will continue to publish old
-    // data (e.g. if we unplug the cable from the robot).  However, this also means that any
-    // trajectory execution will be aborted from time to time if the connection to the robot isn't
-    // reliable.
-    // TODO: This doesn't seem too bad currently, but we have to keep this in mind, when we
-    // implement trajectory execution strategies that require a less reliable network connection.
+    // Reset on the first fresh sample, without publishing stale positions.
     controller_reset_necessary_ = true;
-    if (!non_blocking_read_)
+    ROS_ERROR_THROTTLE(1.0, "Timed out waiting for a fresh data package from robot");
+    if (result == PacketRead::RESTART)
     {
-      static int error_counter = 0;
-      ROS_ERROR("Could not get fresh data package from robot");
-      if(error_counter++ > 50)
-      {
-        ROS_ERROR("Restarting robot driver due to connection issue!");
-        std::system("rosnode kill /robot_state_publisher & rosnode kill /ros_control_controller_spawner & rosnode kill /ros_control_stopped_spawner & rosnode kill /controller_stopper & rosnode kill /ur_hardware_interface/ur_robot_state_helper & rosnode kill /ur_hardware_interface");
-      }
+      ROS_ERROR("Restarting robot driver due to connection issue!");
+      std::system("rosnode kill /robot_state_publisher & rosnode kill /ros_control_controller_spawner & rosnode kill /ros_control_stopped_spawner & rosnode kill /controller_stopper & rosnode kill /ur_hardware_interface/ur_robot_state_helper & rosnode kill /ur_hardware_interface");
     }
   }
 }
@@ -791,9 +784,9 @@ void HardwareInterface::write(const ros::Time& time, const ros::Duration& period
   if (robot_program_running_ && !playing)
     freedrive_.cancelPending();
   if ((playing || runtime_state_ == static_cast<uint32_t>(rtde::RUNTIME_STATE::PAUSING)) &&
-      robot_program_running_ && (!non_blocking_read_ || packet_read_))
+      robot_program_running_ && packet_read_)
   {
-    if (packet_read_ && playing && freedrive_.dispatch([this](bool enable) {
+    if (playing && freedrive_.dispatch([this](bool enable) {
           using Command = urcl::control::FreedriveControlMessage;
           const auto command = enable ? Command::FREEDRIVE_START : Command::FREEDRIVE_STOP;
           return ur_driver_->writeFreedriveControlMessage(command);
